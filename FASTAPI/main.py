@@ -8,9 +8,9 @@ from pydantic import BaseModel, Field
 import os
 import sqlite3
 
-from background import run_ingestion_loop, _history_features, _time_features, _ingest_one_cycle
-from exposure import MET_VALUES, calculate_exposure, get_risk_tier
-from pipeline import get_latest_features
+from background import run_ingestion_loop, _history_features, _time_features, _ingest_one_cycle, init_db as init_bg_db
+from exposure import MET_VALUES, calculate_exposure_score, get_risk_tier
+from pipeline import get_latest_features, init_db as init_pipeline_db
 from predict import predict_aqi
 import weather
 
@@ -35,8 +35,11 @@ app.add_middleware(
 # ── Startup: begin live IoT ingestion loop ───────────────────────────────────
 @app.on_event("startup")
 async def start_background_tasks():
-    # Populate one real row immediately so the first request after a cold
-    # start already has live data instead of waiting up to 5 minutes.
+    # Initialize both database connections
+    init_bg_db()
+    init_pipeline_db(DB_PATH)
+
+    # Populate one real row immediately so the first request has live data
     try:
         await asyncio.get_event_loop().run_in_executor(None, _ingest_one_cycle)
     except Exception as exc:
@@ -112,7 +115,7 @@ def recommended_intensity(risk_level: str, hour: int) -> str:
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root():
     return {
         "service": "ShiftSafe AI Backend",
@@ -148,7 +151,7 @@ def risk_score(request: RiskScoreRequest):
     role = validate_worker_role(request.worker_role)
     predicted_aqi, _ = get_current_prediction()
 
-    exposure_score = calculate_exposure(
+    exposure_score = calculate_exposure_score(
         predicted_aqi=predicted_aqi,
         shift_duration_hours=request.shift_duration_hours,
         worker_role=role,
@@ -157,8 +160,8 @@ def risk_score(request: RiskScoreRequest):
 
     return {
         "exposure_score": exposure_score,
-        "risk_tier": risk["tier"],
-        "directive": risk["directive"],
+        "risk_tier": risk[0], 
+        "directive": risk[1],
         "predicted_aqi": predicted_aqi,
     }
 
